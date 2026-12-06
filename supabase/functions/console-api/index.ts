@@ -8,15 +8,9 @@ import { ensureStandardTemplates } from '../_shared/templates.ts';
 import { testProviderKey } from '../_shared/providers.ts';
 import { aiClients } from '../_shared/ai-clients.ts';
 import { EVAL_PAIRS, evalJobs, runJobs, SCENARIOS } from '../_shared/eval.ts';
+import { checkAction, type Role } from '../_shared/console-roles.ts';
 
-type Role = 'owner' | 'operator' | 'viewer';
 type Me = { id: string; email: string; role: Role };
-
-const WRITE: Role[] = ['owner', 'operator'];
-
-function need(me: Me, roles: Role[]) {
-  if (!roles.includes(me.role)) throw new HttpError(403, 'forbidden', 'Seu acesso ao Console não permite esta ação.');
-}
 
 function str(v: unknown, max = 500): string {
   return String(v ?? '').trim().slice(0, max);
@@ -25,13 +19,25 @@ function str(v: unknown, max = 500): string {
 async function rpc<T = unknown>(db: SupabaseClient, fn: string, args: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await db.rpc(fn, args);
   if (error) {
-    const known: Record<string, string> = {
-      slug_in_use: 'Já existe uma aplicação com este identificador.',
-      invalid_key: 'Chave inválida.',
-      invalid_amount: 'Informe uma quantidade maior que zero.',
+    const known: Record<string, [number, string]> = {
+      slug_in_use: [400, 'Já existe uma aplicação com este identificador.'],
+      invalid_key: [400, 'Chave inválida.'],
+      invalid_amount: [400, 'Informe uma quantidade maior que zero.'],
+      not_found: [404, 'Não encontramos este item. Ele pode ter sido removido ou já resolvido.'],
+      last_owner: [400, 'O Console precisa ter pelo menos um Dono.'],
+      self: [400, 'Você não pode remover o próprio acesso.'],
+      invalid_role: [400, 'Papel inválido.'],
+      invalid_rating: [400, 'Avaliação inválida.'],
+      invalid_model: [400, 'Modelo de IA desconhecido.'],
+      'invalid_setting:credits_per_usd': [400, 'Créditos por US$ 1: use um número inteiro de 1 a 1.000.000.'],
+      'invalid_setting:wallet_low_percent': [400, 'Alerta de crédito baixo: use um número de 1 a 100.'],
+      'invalid_setting:alert_emails': [400, 'Lista de e-mails inválida.'],
     };
-    const k = Object.keys(known).find((x) => error.message.includes(x));
-    throw new HttpError(400, k || 'db_error', k ? known[k] : error.message);
+    // Os códigos novos vêm exatos do banco; os três antigos podem vir dentro de uma mensagem maior.
+    const k = Object.keys(known).find((x) => error.message.trim() === x)
+      || ['slug_in_use', 'invalid_key', 'invalid_amount'].find((x) => error.message.includes(x));
+    if (k) throw new HttpError(known[k][0], k.split(':')[0], known[k][1]);
+    throw new HttpError(400, 'db_error', error.message);
   }
   return data as T;
 }
@@ -70,10 +76,31 @@ function zernio() {
   return new ZernioClient((Deno.env.get('ZERNIO_API_KEY') || '').trim());
 }
 
+/** Respostas da IA sem o texto (para a lista). O texto ao paciente só sai por turns_view (D7). */
+function turnSummary(t: Record<string, unknown>) {
+  const { sent_text: _text, error: _error, tools, ...rest } = t;
+  return {
+    ...rest,
+    tools: Array.isArray(tools) ? tools.map((x) => ({ name: (x as { name?: string })?.name })) : [],
+    has_text: !!_text,
+    has_error: !!_error,
+  };
+}
+
 async function handle(db: SupabaseClient, me: Me, action: string, b: Record<string, unknown>) {
+  const allowed = checkAction(action, me.role);
+  if (allowed === 'unknown') throw new HttpError(400, 'invalid_action', 'Ação inválida.');
+  if (allowed === 'forbidden') throw new HttpError(403, 'forbidden', 'Seu acesso ao Console não permite esta ação.');
+
   switch (action) {
     case 'me':
       return { me };
+
+    // Selo do menu: só os números, pela mesma função da tela inicial.
+    case 'alerts_count': {
+      const o = await rpc<Record<string, number>>(db, 'aura_console_overview');
+      return { alerts_critical: o.alerts_critical, alerts_attention: o.alerts_attention };
+    }
 
     // ---------- Visão geral ----------
     case 'overview': {
@@ -122,11 +149,21 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
         models[k].calls++; models[k].cost_usd += Number(u.cost_usd); models[k].credits += Number(u.credits);
         models[k].input += u.input_tokens; models[k].output += u.output_tokens;
       }
-      return { workspace: ws, channel, wallet, ledger: ledger || [], usage, alerts: alerts || [], breakdown: models, suggestions, turns: turns || [] };
+      return { workspace: ws, channel, wallet, ledger: ledger || [], usage, alerts: alerts || [], breakdown: models, suggestions, turns: (turns || []).map(turnSummary) };
+    }
+
+    // Texto das respostas da IA aos pacientes desta empresa. Fica registrado quem viu.
+    case 'turns_view': {
+      const id = str(b.id, 64);
+      const { data: ws } = await db.from('workspaces').select('id').eq('id', id).maybeSingle();
+      if (!ws) throw new HttpError(404, 'not_found', 'Empresa não encontrada.');
+      const { data: turns } = await db.from('ai_turns').select('id, sent_text, error, tools')
+        .eq('workspace_id', id).order('created_at', { ascending: false }).limit(30);
+      await audit(db, me, 'turns_viewed', 'workspace', id, { count: (turns || []).length });
+      return { turns: turns || [] };
     }
 
     case 'channel_check': {
-      need(me, WRITE);
       const { data: ch } = await db.from('channels').select('*').eq('id', str(b.id, 64)).maybeSingle();
       if (!ch?.provider_account_id) throw new HttpError(400, 'no_account', 'Este número ainda não está conectado.');
       const h = await zernio().call(`/accounts/${ch.provider_account_id}/health`).catch((e) => ({ status: 'error', error: (e as Error).message }));
@@ -140,21 +177,12 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     // Solta o número desta empresa para ele poder ser conectado em outra.
     // Só o dono: a empresa para de receber e enviar mensagens na hora.
     case 'channel_disconnect': {
-      need(me, ['owner']);
       const id = str(b.id, 64);
       const { data: ch } = await db.from('channels').select('id, workspace_id, provider_account_id, phone_number, status').eq('id', id).maybeSingle();
       if (!ch) throw new HttpError(404, 'not_found', 'Número não encontrado.');
       const provider = ch.provider_account_id ? await zernio().disconnectAccount(ch.provider_account_id) : 'none';
-      const { error } = await db.from('channels').update({
-        status: 'disconnected', health: 'disconnected', health_detail: 'Desconectado pelo Console',
-        provider_account_id: null, health_checked_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-      }).eq('id', ch.id);
-      if (error) throw new HttpError(400, 'db_error', error.message);
-      // Desconexão de propósito não é problema: fecha os alertas do número.
-      await rpc(db, 'aura_resolve_alert', { p_kind: 'channel_disconnected', p_target_type: 'channel', p_target_id: ch.id });
-      await rpc(db, 'aura_resolve_alert', { p_kind: 'channel_unhealthy', p_target_type: 'channel', p_target_id: ch.id });
-      await audit(db, me, 'channel_disconnected', 'channel', ch.id, {
-        workspace_id: ch.workspace_id, phone_number: ch.phone_number, previous_status: ch.status, provider,
+      await rpc(db, 'aura_console_channel_mark_disconnected', {
+        p_actor: me.id, p_actor_email: me.email, p_channel_id: ch.id, p_provider_result: provider,
       });
       return { ok: true, provider };
     }
@@ -166,7 +194,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'channel_templates_create': {
-      need(me, WRITE);
       const { data: ch } = await db.from('channels').select('provider_account_id').eq('id', str(b.id, 64)).maybeSingle();
       if (!ch?.provider_account_id) throw new HttpError(400, 'no_account', 'Este número ainda não está conectado.');
       const result = await ensureStandardTemplates(zernio(), ch.provider_account_id);
@@ -176,7 +203,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
 
     // ---------- Créditos ----------
     case 'grant_credits': {
-      need(me, WRITE);
       const kind = str(b.kind, 20) || 'purchase';
       const packageId = b.packageId ? str(b.packageId, 64) : null;
       let amount = Number(b.amount);
@@ -193,10 +219,8 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'wallet_update': {
-      need(me, WRITE);
       const id = str(b.workspaceId, 64);
-      await db.from('credit_wallets').upsert({ workspace_id: id, hard_stop: !!b.hardStop, updated_at: new Date().toISOString() }, { onConflict: 'workspace_id' });
-      await audit(db, me, 'wallet_updated', 'workspace', id, { hard_stop: !!b.hardStop });
+      await rpc(db, 'aura_console_wallet_update', { p_actor: me.id, p_actor_email: me.email, p_workspace_id: id, p_hard_stop: !!b.hardStop });
       return { ok: true };
     }
 
@@ -204,7 +228,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
       return { packages: (await db.from('credit_packages').select('*').order('credits')).data || [] };
 
     case 'package_save': {
-      need(me, ['owner']);
       const row = { name: str(b.name, 80), credits: Number(b.credits), price_brl: Number(b.priceBrl), active: b.active !== false };
       if (!row.name || !(row.credits > 0) || !(row.price_brl >= 0)) throw new HttpError(400, 'invalid', 'Preencha nome, créditos e preço.');
       const q = b.id ? db.from('credit_packages').update(row).eq('id', str(b.id, 64)) : db.from('credit_packages').insert(row);
@@ -232,7 +255,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'app_create': {
-      need(me, ['owner']);
       const slug = str(b.slug, 40).toLowerCase();
       if (!/^[a-z0-9-]{2,40}$/.test(slug)) throw new HttpError(400, 'invalid_slug', 'Identificador: só letras minúsculas, números e hífen.');
       const url = str(b.webhookUrl, 500);
@@ -242,7 +264,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'app_update': {
-      need(me, ['owner']);
       const url = str(b.webhookUrl, 500);
       const apiUrl = str(b.apiBaseUrl, 500);
       if (url && !/^https:\/\//.test(url)) throw new HttpError(400, 'invalid_url', 'O endereço de avisos deve começar com https://');
@@ -256,12 +277,10 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'app_rotate_key': {
-      need(me, ['owner']);
       return { apiKey: await rpc(db, 'aura_rotate_app_key', { p_app_id: str(b.id, 64), p_actor: me.id }) };
     }
 
     case 'app_retry': {
-      need(me, WRITE);
       const n = await rpc<number>(db, 'aura_retry_failed_events', { p_app_id: b.id ? str(b.id, 64) : null });
       await audit(db, me, 'events_retried', 'app', str(b.id, 64) || '*', { count: n });
       return { retried: n };
@@ -283,7 +302,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'provider_set_key': {
-      need(me, ['owner']);
       const provider = str(b.provider, 20);
       await rpc(db, 'aura_set_provider_key', { p_provider: provider, p_key: str(b.key, 400), p_actor: me.id });
       const result = await testProviderKey(provider, str(b.key, 400));
@@ -292,7 +310,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'provider_test': {
-      need(me, WRITE);
       const provider = str(b.provider, 20);
       const key = await rpc<string | null>(db, 'aura_get_provider_key', { p_provider: provider });
       if (!key) throw new HttpError(400, 'no_key', 'Cadastre a chave primeiro.');
@@ -302,7 +319,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'provider_update': {
-      need(me, ['owner']);
       const provider = str(b.provider, 20);
       const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if ('enabled' in b) patch.enabled = !!b.enabled;
@@ -323,9 +339,7 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'alert_resolve': {
-      need(me, WRITE);
-      await db.from('alerts').update({ status: 'resolved', resolved_at: new Date().toISOString() }).eq('id', str(b.id, 64));
-      await audit(db, me, 'alert_resolved', 'alert', str(b.id, 64));
+      await rpc(db, 'aura_console_alert_resolve', { p_actor: me.id, p_actor_email: me.email, p_alert_id: str(b.id, 64) });
       return { ok: true };
     }
 
@@ -339,23 +353,11 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'settings_save': {
-      need(me, ['owner']);
-      const allowed = ['credits_per_usd', 'wallet_low_percent', 'alert_emails', 'copilot_model', 'auto_model'];
-      for (const [key, value] of Object.entries((b.settings || {}) as Record<string, unknown>)) {
-        if (!allowed.includes(key)) continue;
-        if (key === 'copilot_model' || key === 'auto_model') {
-          const v = value as { provider?: string; model?: string };
-          const { data: price } = await db.from('model_prices').select('model').eq('provider', String(v?.provider)).eq('model', String(v?.model)).maybeSingle();
-          if (!price) throw new HttpError(400, 'invalid_model', 'Modelo de IA desconhecido.');
-        }
-        await db.from('platform_settings').update({ value, updated_at: new Date().toISOString(), updated_by: me.id }).eq('key', key);
-      }
-      await audit(db, me, 'settings_saved', 'settings', '*', (b.settings || {}) as Record<string, unknown>);
+      await rpc(db, 'aura_console_settings_save', { p_actor: me.id, p_actor_email: me.email, p_settings: (b.settings || {}) as Record<string, unknown> });
       return { ok: true };
     }
 
     case 'user_invite': {
-      need(me, ['owner']);
       const email = str(b.email, 200).toLowerCase();
       const role = (['owner', 'operator', 'viewer'].includes(str(b.role, 20)) ? str(b.role, 20) : 'viewer') as Role;
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'invalid_email', 'E-mail inválido.');
@@ -367,17 +369,12 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
         userId = list?.users.find((u) => u.email?.toLowerCase() === email)?.id;
         if (!userId) throw new HttpError(400, 'invite_failed', error.message);
       }
-      await db.from('console_users').upsert({ user_id: userId, email, role }, { onConflict: 'user_id' });
-      await audit(db, me, 'user_invited', 'console_user', email, { role });
+      await rpc(db, 'aura_console_user_upsert', { p_actor: me.id, p_actor_email: me.email, p_user_id: userId, p_email: email, p_role: role });
       return { ok: true };
     }
 
     case 'user_remove': {
-      need(me, ['owner']);
-      const id = str(b.userId, 64);
-      if (id === me.id) throw new HttpError(400, 'self', 'Você não pode remover o próprio acesso.');
-      await db.from('console_users').delete().eq('user_id', id);
-      await audit(db, me, 'user_removed', 'console_user', id);
+      await rpc(db, 'aura_console_user_remove', { p_actor: me.id, p_actor_email: me.email, p_user_id: str(b.userId, 64) });
       return { ok: true };
     }
 
@@ -386,7 +383,6 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
       return { pairs: Object.entries(EVAL_PAIRS).map(([id, p]) => ({ id, title: p.title, models: p.models })), scenarios: SCENARIOS.length };
 
     case 'eval_start': {
-      need(me, WRITE);
       const pair = str(b.pair, 20);
       if (!EVAL_PAIRS[pair]) throw new HttpError(400, 'invalid_pair', 'Escolha a prova.');
       const { data: running } = await db.from('ai_eval_runs').select('id').eq('status', 'running')
@@ -420,14 +416,13 @@ async function handle(db: SupabaseClient, me: Me, action: string, b: Record<stri
     }
 
     case 'eval_rate': {
-      need(me, WRITE);
       const rating = b.rating === 1 || b.rating === -1 ? b.rating : null;
-      await db.from('ai_eval_results').update({ rating, rated_by: rating ? me.email : null }).eq('id', str(b.id, 64));
+      await rpc(db, 'aura_console_eval_rate', { p_actor: me.id, p_actor_email: me.email, p_result_id: str(b.id, 64), p_rating: rating });
       return { ok: true };
     }
 
     case 'audit':
-      return { entries: (await db.from('audit_log').select('*').order('created_at', { ascending: false }).limit(200)).data || [] };
+      return { entries: await rpc(db, 'aura_console_audit_list', { p_limit: 200 }) };
 
     default:
       throw new HttpError(400, 'invalid_action', 'Ação inválida.');

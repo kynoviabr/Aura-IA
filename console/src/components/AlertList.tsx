@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Info, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { ago, SEVERITY_LABEL, usd } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -22,7 +22,7 @@ export function alertDetail(a: Alert): string {
   return String(d.reason || d.error || d.detail || (d.balance !== undefined ? `Saldo: ${Number(d.balance).toLocaleString('pt-BR')}` : '') || (d.balance_usd !== undefined ? `Saldo estimado: ${usd(Number(d.balance_usd))}` : '') || '');
 }
 
-export function AlertList({ alerts, onResolve, empty = 'Nenhum alerta aberto. Tudo funcionando.' }: { alerts: Alert[]; onResolve?: (a: Alert) => void; empty?: string }) {
+export function AlertList({ alerts, onResolve, resolvingId, empty = 'Nenhum alerta aberto. Tudo funcionando.' }: { alerts: Alert[]; onResolve?: (a: Alert) => void; resolvingId?: string | null; empty?: string }) {
   if (!alerts.length) {
     return <p className="flex items-center gap-2 p-5 text-sm text-muted-foreground"><CheckCircle2 className="h-4 w-4 text-[hsl(var(--success))]" /> {empty}</p>;
   }
@@ -32,7 +32,7 @@ export function AlertList({ alerts, onResolve, empty = 'Nenhum alerta aberto. Tu
         const Icon = ICON[a.severity as keyof typeof ICON] ?? Info;
         return (
           <li key={a.id} className="flex items-start gap-3 px-5 py-3">
-            <span className={cn('mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-btn', COLOR[a.severity] ?? COLOR.info)}><Icon className="h-4 w-4" /></span>
+            <span className={cn('mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-btn', COLOR[a.severity] ?? COLOR.info)}><Icon className="h-4 w-4" aria-hidden="true" /></span>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium">
                 {a.title}
@@ -45,7 +45,10 @@ export function AlertList({ alerts, onResolve, empty = 'Nenhum alerta aberto. Tu
               </p>
             </div>
             {onResolve && a.status === 'open' && (
-              <button className="shrink-0 text-xs font-medium text-primary hover:underline" onClick={() => onResolve(a)}>Marcar resolvido</button>
+              <button className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
+                disabled={!!resolvingId} onClick={() => onResolve(a)}>
+                {resolvingId === a.id && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />} Marcar resolvido
+              </button>
             )}
           </li>
         );

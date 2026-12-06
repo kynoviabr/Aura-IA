@@ -11,6 +11,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { consoleApi } from '@/lib/api';
 import { dateTime, num, PROVIDER_LABEL, usd } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { EmptyState, ErrorState, LinesSkeleton } from '@/components/QueryState';
+import { Skeleton } from '@/components/ui/skeleton';
 
 type Pair = { id: string; title: string; models: { provider: string; model: string }[] };
 type Run = { id: string; title: string; status: string; total: number; completed: number; error: string | null; created_by_email: string | null; created_at: string; finished_at: string | null; models: { provider: string; model: string }[] };
@@ -70,9 +72,14 @@ export default function EvalPage() {
         </div>
       )}
 
-      {current ? <RunView id={current} /> : runs.isLoading ? <p className="text-sm text-muted-foreground">Carregando…</p> : (
-        <p className="text-sm text-muted-foreground">Nenhuma prova ainda. Escolha uma acima e clique em Rodar.</p>
-      )}
+      {pairs.isError && <Card className="mb-4 shadow-card"><ErrorState error={pairs.error} onRetry={() => pairs.refetch()} /></Card>}
+      {current ? <RunView id={current} />
+        : runs.isError ? <Card className="shadow-card"><ErrorState error={runs.error} onRetry={() => runs.refetch()} /></Card>
+        : runs.isLoading ? <Card className="shadow-card"><LinesSkeleton rows={4} /></Card>
+        : (
+          <Card className="shadow-card"><EmptyState icon={FlaskConical} title="Nenhuma prova ainda"
+            text={can(['owner', 'operator']) ? 'Escolha um par de modelos acima e clique em Rodar.' : 'Peça a um Dono ou Operador para rodar a primeira prova.'} /></Card>
+        )}
     </div>
   );
 }
@@ -80,15 +87,22 @@ export default function EvalPage() {
 function RunView({ id }: { id: string }) {
   const { can } = useAuth();
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { toast } = useToast();
+  const query = useQuery({
     queryKey: ['eval-run', id], queryFn: () => consoleApi<{ run: Run; results: Result[]; scenarios: Record<string, Msg[]> }>('eval_run', { id }),
     refetchInterval: (q) => (q.state.data?.run.status === 'running' ? 3000 : false),
   });
   const rate = useMutation({
     mutationFn: ({ r, v }: { r: Result; v: number | null }) => consoleApi('eval_rate', { id: r.id, rating: v }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['eval-run', id] }),
+    onError: (e) => toast({ title: 'Não foi possível', description: (e as Error).message, variant: 'destructive' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['eval-run', id] }),
   });
-  if (!data) return <p className="text-sm text-muted-foreground">Carregando…</p>;
+  const data = query.data;
+  if (!data) {
+    if (query.isError) return <Card className="shadow-card"><ErrorState error={query.error} onRetry={() => query.refetch()} /></Card>;
+    return <div className="space-y-4" aria-busy="true" aria-label="Carregando"><div className="grid gap-3 md:grid-cols-2"><Skeleton className="h-[150px] rounded-card" /><Skeleton className="h-[150px] rounded-card" /></div><Skeleton className="h-[260px] rounded-card" /></div>;
+  }
+  const ratingThis = (r: Result) => rate.isPending && rate.variables?.r.id === r.id;
   const { run, results, scenarios } = data;
   const models = run.models.map((m) => m.model);
   const byScenario = new Map<string, Result[]>();
@@ -121,7 +135,7 @@ function RunView({ id }: { id: string }) {
           <Card key={s.model} className="shadow-card"><CardContent className="p-4">
             <p className="font-heading text-lg font-semibold">{label(s.model)}</p>
             <p className="text-xs text-muted-foreground">{PROVIDER_LABEL[s.provider]}</p>
-            <div className="mt-3 grid grid-cols-4 gap-2 text-center">
+            <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
               <Stat label="Avaliação" value={`${s.up} 👍 · ${s.down} 👎`} />
               <Stat label="Tempo médio" value={s.avgMs ? `${(s.avgMs / 1000).toFixed(1).replace('.', ',')} s` : '—'} />
               <Stat label="Custo por resposta" value={usd(s.perAnswer)} />
@@ -163,10 +177,10 @@ function RunView({ id }: { id: string }) {
                         : <p className="whitespace-pre-wrap rounded-lg bg-[#d9fdd3] px-2.5 py-1.5 text-sm">{r.output}</p>}
                       {r && can(['owner', 'operator']) && (
                         <div className="mt-2 flex gap-1">
-                          <button aria-label="Boa" onClick={() => rate.mutate({ r, v: r.rating === 1 ? null : 1 })}
-                            className={cn('rounded-btn p-1.5 hover:bg-muted', r.rating === 1 && 'bg-[hsl(var(--success-bg))] text-[hsl(var(--success))]')}><ThumbsUp className="h-4 w-4" /></button>
-                          <button aria-label="Ruim" onClick={() => rate.mutate({ r, v: r.rating === -1 ? null : -1 })}
-                            className={cn('rounded-btn p-1.5 hover:bg-muted', r.rating === -1 && 'bg-[hsl(var(--danger-bg))] text-[hsl(var(--danger-text))]')}><ThumbsDown className="h-4 w-4" /></button>
+                          <button aria-label="Boa" aria-pressed={r.rating === 1} disabled={ratingThis(r)} onClick={() => rate.mutate({ r, v: r.rating === 1 ? null : 1 })}
+                            className={cn('rounded-btn p-1.5 hover:bg-muted disabled:opacity-50', r.rating === 1 && 'bg-[hsl(var(--success-bg))] text-[hsl(var(--success))]')}><ThumbsUp className="h-4 w-4" /></button>
+                          <button aria-label="Ruim" aria-pressed={r.rating === -1} disabled={ratingThis(r)} onClick={() => rate.mutate({ r, v: r.rating === -1 ? null : -1 })}
+                            className={cn('rounded-btn p-1.5 hover:bg-muted disabled:opacity-50', r.rating === -1 && 'bg-[hsl(var(--danger-bg))] text-[hsl(var(--danger-text))]')}><ThumbsDown className="h-4 w-4" /></button>
                         </div>
                       )}
                     </div>
@@ -182,5 +196,5 @@ function RunView({ id }: { id: string }) {
 }
 
 function Stat({ label: l, value, bad }: { label: string; value: string; bad?: boolean }) {
-  return <div><p className="text-[10px] uppercase tracking-wide text-muted-foreground">{l}</p><p className={cn('text-sm font-semibold', bad && 'text-[hsl(var(--danger-text))]')}>{value}</p></div>;
+  return <div><p className="text-[10px] uppercase tracking-wide text-muted-foreground">{l}</p><p className={cn('text-sm font-semibold tabular-nums', bad && 'text-[hsl(var(--danger-text))]')}>{value}</p></div>;
 }

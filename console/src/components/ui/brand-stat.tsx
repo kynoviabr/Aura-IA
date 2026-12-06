@@ -26,7 +26,7 @@ export function BrandStat({ label, value, icon: Icon, trend, className }: BrandS
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1.5 min-w-0">
           <p className="label-stripe truncate">{label}</p>
-          <p className="font-heading text-3xl font-bold tracking-tight text-foreground">{value}</p>
+          <p className="font-heading text-3xl font-bold tracking-tight text-foreground tabular-nums">{value}</p>
         </div>
         {Icon && (
           <div className="w-9 h-9 shrink-0 rounded-btn bg-primary-light flex items-center justify-center">
