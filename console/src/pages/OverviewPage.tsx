@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Bell, Building2, MessagesSquare, Phone, Sparkles, Wallet } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
+import { Skeleton } from '@/components/ui/skeleton';
+import { QueryState } from '@/components/QueryState';
 import { BrandStat } from '@/components/ui/brand-stat';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusPill } from '@/components/StatusPill';
@@ -22,8 +24,8 @@ type Overview = {
 };
 
 export default function OverviewPage() {
-  const { data, isLoading } = useQuery({ queryKey: ['overview'], queryFn: () => consoleApi<Overview>('overview'), refetchInterval: 60_000 });
-  const o = data?.overview;
+  const query = useQuery({ queryKey: ['overview'], queryFn: () => consoleApi<Overview>('overview'), refetchInterval: 60_000 });
+  const o = query.data?.overview;
   const allOk = o && o.alerts_open === 0;
 
   return (
@@ -32,7 +34,8 @@ export default function OverviewPage() {
         {o && <StatusPill tone={allOk ? 'ok' : o.alerts_critical ? 'bad' : 'warn'}>{allOk ? 'Tudo funcionando' : `${o.alerts_open} alerta(s) aberto(s)`}</StatusPill>}
       </PageHeader>
 
-      {isLoading || !o ? <p className="text-sm text-muted-foreground">Carregando…</p> : (
+      <QueryState query={query} skeleton={<OverviewSkeleton />} errorClassName="rounded-card border bg-card shadow-card">
+        {(data) => { const o = data.overview; return (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <BrandStat label="Empresas ativas" value={num(o.workspaces)} icon={Building2} />
@@ -54,12 +57,12 @@ export default function OverviewPage() {
                 <CardTitle className="text-base">Custo de IA · últimos 30 dias</CardTitle>
                 <p className="text-xs text-muted-foreground">{num(o.ai_calls_month)} uso(s) no mês · {num(o.ai_credits_month, 1)} créditos cobrados das empresas</p>
               </CardHeader>
-              <CardContent><UsageChart data={data!.usage} /></CardContent>
+              <CardContent><UsageChart data={data.usage} /></CardContent>
             </Card>
             <Card className="shadow-card">
               <CardHeader className="pb-2"><CardTitle className="text-base">Provedores de IA</CardTitle></CardHeader>
               <CardContent className="space-y-3">
-                {data!.providers.map((p) => (
+                {data.providers.map((p) => (
                   <Link key={p.provider} to="/ia" className="block rounded-lg border p-3 hover:border-border-hover">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium">{PROVIDER_LABEL[p.provider]}</span>
@@ -82,10 +85,20 @@ export default function OverviewPage() {
               <CardTitle className="text-base">Alertas abertos</CardTitle>
               <Link to="/alertas" className="text-xs font-medium text-primary hover:underline">Ver todos</Link>
             </CardHeader>
-            <CardContent className="p-0 pt-2"><AlertList alerts={data!.alerts} /></CardContent>
+            <CardContent className="p-0 pt-2"><AlertList alerts={data.alerts} /></CardContent>
           </Card>
         </>
-      )}
+        ); }}
+      </QueryState>
+    </div>
+  );
+}
+
+function OverviewSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Carregando">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-[92px] rounded-card" />)}</div>
+      <div className="mt-6 grid gap-4 lg:grid-cols-3"><Skeleton className="h-[300px] rounded-card lg:col-span-2" /><Skeleton className="h-[300px] rounded-card" /></div>
     </div>
   );
 }
@@ -95,7 +108,7 @@ function ProblemTile({ to, label, value, hint, icon: Icon = AlertTriangle }: { t
   return (
     <Link to={to} className={`rounded-card border p-4 shadow-stripe-sm transition-all hover:-translate-y-0.5 hover:shadow-stripe-md ${bad ? 'border-[hsl(var(--danger-text)/0.35)] bg-[hsl(var(--danger-bg))]' : 'bg-card'}`}>
       <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Icon className="h-3.5 w-3.5" /> {label}</div>
-      <p className={`mt-1 font-heading text-2xl font-bold ${bad ? 'text-[hsl(var(--danger-text))]' : ''}`}>{num(value)}</p>
+      <p className={`mt-1 font-heading text-2xl font-bold tabular-nums ${bad ? 'text-[hsl(var(--danger-text))]' : ''}`}>{num(value)}</p>
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </Link>
   );

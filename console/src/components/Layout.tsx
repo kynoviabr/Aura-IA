@@ -27,10 +27,13 @@ export default function Layout() {
   const location = useLocation();
   const { data } = useQuery({
     queryKey: ['alerts-count'],
-    queryFn: () => consoleApi<{ overview: { alerts_open: number; alerts_critical: number } }>('overview'),
+    queryFn: () => consoleApi<{ alerts_critical: number; alerts_attention: number }>('alerts_count'),
     refetchInterval: 60_000,
   });
-  const openAlerts = data?.overview?.alerts_open ?? 0;
+  // Selo: só o que pede ação. Vermelho se houver crítico; amarelo se só houver atenção.
+  const critical = data?.alerts_critical ?? 0;
+  const attention = data?.alerts_attention ?? 0;
+  const badge = critical + attention;
 
   const nav = (
     <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-0.5">
@@ -45,8 +48,13 @@ export default function Layout() {
             {active && <span aria-hidden="true" className="absolute right-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-primary" />}
             <Icon className="w-4 h-4 shrink-0" />
             <span className="truncate">{label}</span>
-            {to === '/alertas' && openAlerts > 0 && (
-              <span className="ml-auto rounded-pill bg-[hsl(var(--destructive))] px-1.5 text-[10px] font-semibold text-white">{openAlerts}</span>
+            {to === '/alertas' && badge > 0 && (
+              <span
+                className={cn('ml-auto rounded-pill px-1.5 text-[10px] font-semibold tabular-nums',
+                  critical > 0 ? 'bg-[hsl(var(--destructive))] text-white' : 'bg-[hsl(var(--warning-bg))] text-[hsl(var(--warning))]')}
+                aria-label={critical > 0 ? `${badge} alerta(s), ${critical} crítico(s)` : `${badge} alerta(s) de atenção`}>
+                {badge}
+              </span>
             )}
           </NavLink>
         );
