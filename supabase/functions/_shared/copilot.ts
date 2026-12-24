@@ -50,8 +50,30 @@ function paymentText(p: NonNullable<BusinessInfo['payment']>): string {
   if (p.maxInstallments && (p.methods || []).includes('credito')) {
     parts.push(`crédito em até ${p.maxInstallments}x${p.installmentsMinValue ? ` (para valores a partir de ${brl(p.installmentsMinValue)})` : ''}`);
   }
+  if (p.minInstallment && p.maxInstallments) parts.push(`parcela mínima de ${brl(p.minInstallment)}`);
+  if (p.pixDiscountPct) parts.push(`${String(p.pixDiscountPct).replace('.', ',')}% de desconto no Pix`);
   if (p.notes) parts.push(p.notes);
   return parts.filter(Boolean).join('; ');
+}
+
+/** Regras de loja. O que não foi informado é dito, para a IA não deduzir. */
+function retailLines(info: BusinessInfo): string[] {
+  const out: string[] = [];
+  const d = info.delivery;
+  const yesNo = (v: boolean | null | undefined) => (v === true ? 'sim' : v === false ? 'não' : 'não informado (confirme com a equipe)');
+  out.push(`Retirada na loja: ${yesNo(d?.pickup)}`, `Entrega: ${yesNo(d?.delivers)}`);
+  for (const a of d?.areas || []) {
+    out.push(`- ${a.region}: ${a.price === 0 ? 'grátis' : typeof a.price === 'number' ? brl(a.price) : 'valor a confirmar'}`
+      + `${a.freeAbove ? `, grátis acima de ${brl(a.freeAbove)}` : ''}${a.time ? `, prazo ${a.time}` : ''}`);
+  }
+  const ex = [info.exchange?.days ? `até ${info.exchange.days} dias` : '', info.exchange?.text || ''].filter(Boolean).join('. ');
+  out.push(`Troca: ${ex || 'não informado (confirme com a equipe)'}`);
+  if (info.warranty) out.push(`Garantia: ${info.warranty}`);
+  if (info.gift) out.push(`Embalagem para presente: ${info.gift}`);
+  if (info.service?.tone) out.push(`Jeito de falar pedido pela loja: ${info.service.tone}`);
+  if (info.service?.doNotAnswer) out.push(`Não responda sobre (passe para a equipe): ${info.service.doNotAnswer}`);
+  if (info.service?.callPerson) out.push(`Passe para a equipe também quando: ${info.service.callPerson}`);
+  return out;
 }
 
 /** Dados da empresa em texto, para a IA. Só entra o que o produto respondeu. */
@@ -65,6 +87,9 @@ export function businessContext(catalog: Catalog | null, info: BusinessInfo | nu
     if (Array.isArray(info.hours) && info.hours.length) lines.push(`Horário de funcionamento da empresa: ${hoursText(info.hours)}`);
     if (info.closures?.length) {
       lines.push(`Dias fechados: ${info.closures.map((c) => `${c.date.slice(8, 10)}/${c.date.slice(5, 7)}${c.reason ? ` (${c.reason})` : ''}`).join(', ')}`);
+    }
+    if (info.specialHours?.length) {
+      lines.push(`Horário diferente: ${info.specialHours.map((c) => `${c.date.slice(8, 10)}/${c.date.slice(5, 7)} das ${c.opens} às ${c.closes}${c.reason ? ` (${c.reason})` : ''}`).join(', ')}`);
     }
     if (info.parking) {
       const pk = typeof info.parking === 'string' ? info.parking
@@ -85,6 +110,7 @@ export function businessContext(catalog: Catalog | null, info: BusinessInfo | nu
         : `Avaliação: ${ev.free ? 'gratuita' : ev.price ? brl(ev.price) : 'valor informado pela equipe'}${ev.durationMinutes ? `, ${ev.durationMinutes} min` : ''}.`);
     }
     if (info.scheduling?.rescheduleNoticeHours) lines.push(`Remarcação: avisar com ${info.scheduling.rescheduleNoticeHours}h de antecedência.`);
+    if (info.kind === 'retail' && info.active !== false) lines.push(...retailLines(info));
     if (info.policies) lines.push(`Regras e políticas: ${info.policies}`);
     if (info.professionals?.length) {
       lines.push('Profissionais:');

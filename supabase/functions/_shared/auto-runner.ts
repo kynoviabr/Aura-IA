@@ -11,6 +11,7 @@ import { ProductClient, type ProductContact } from './product.ts';
 import { businessContext, conversationMessages, pendingIncoming, todayText, type HistoryMessage } from './copilot.ts';
 import { inspectIncoming } from './safety.ts';
 import { AUTO_TOOLS, AUTO_URGENT, autoSystem, decideReply, TIMEZONE, toolExecutor, type TurnState } from './auto.ts';
+import { RETAIL_TOOLS, retailExecutor, retailSystem } from './retail.ts';
 import { ZernioClient } from './zernio.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -100,6 +101,9 @@ async function runTurn(db: SupabaseClient, conv: Conv, history: HistoryMessage[]
 
   const product = new ProductClient(appRow.api_base_url, appRow.webhook_secret, conv.workspace.external_id);
   const [catalog, info] = await Promise.all([product.catalog(), product.businessInfo()]);
+  // A empresa desligou a IA no produto: não responde; a mensagem segue para a equipe.
+  if (info.status === 'ok' && info.data.active === false) return saveTurn({ outcome: 'skipped', error: 'A empresa não liberou a IA no produto' });
+  const retail = info.status === 'ok' && info.data.kind === 'retail' ? info.data : null;
   const context = businessContext(catalog.status === 'ok' ? catalog.data : null, info.status === 'ok' ? info.data : null, { withIds: true });
   const timezone = conv.workspace.timezone || TIMEZONE;
   const today = todayText(new Date(), timezone);
@@ -109,8 +113,9 @@ async function runTurn(db: SupabaseClient, conv: Conv, history: HistoryMessage[]
   const state: TurnState = {};
 
   const r = await generateWithTools(await aiClients(db), {
-    provider, model, system: autoSystem(context, today), messages: conversationMessages(history),
-    tools: AUTO_TOOLS, execute: toolExecutor(product, contact, conv.id, state), maxTokens: 1024, effort: 'low', maxSteps: 6,
+    provider, model, system: retail ? retailSystem(context, today) : autoSystem(context, today), messages: conversationMessages(history),
+    tools: retail ? RETAIL_TOOLS : AUTO_TOOLS,
+    execute: retail ? retailExecutor(product, retail, state) : toolExecutor(product, contact, conv.id, state), maxTokens: 1024, effort: 'low', maxSteps: 6,
   });
   const tools = r.calls.map((c) => ({ name: c.name, input: c.input, summary: c.output.slice(0, 400) }));
   const { data: usage } = await db.rpc('aura_record_ai_usage', {
@@ -127,7 +132,11 @@ async function runTurn(db: SupabaseClient, conv: Conv, history: HistoryMessage[]
     return saveTurn({ outcome: 'error', handoff: true, tools, error: r.error || r.outcome, booking_id: bookingId });
   }
 
-  const d = decideReply({ draft: r.text, incoming, sources: [context, today, ...history.map((m) => String(m.body || ''))], calls: r.calls, state });
+  const said = (dir?: string) => history.filter((m) => !dir || m.direction === dir).map((m) => String(m.body || ''));
+  const d = decideReply({
+    draft: r.text, incoming, sources: [context, today, ...said(retail ? 'outgoing' : undefined)], calls: r.calls, state,
+    retail: retail ? { customerSaid: said('incoming') } : undefined,
+  });
   const id = await send(d.text);
   if (d.handoff) await pause(d.reason || 'A IA pediu ajuda da equipe');
   return saveTurn({

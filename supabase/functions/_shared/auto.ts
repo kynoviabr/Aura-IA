@@ -4,7 +4,7 @@
  */
 import type { ToolSpec, ToolCall } from './llm.ts';
 import type { ProductClient, ProductContact, Slot, Booking } from './product.ts';
-import { checkSuggestion, unsupportedMoney, type SafetyFlag } from './safety.ts';
+import { checkSuggestion, retailUnsupportedMoney, unsupportedMoney, type SafetyFlag } from './safety.ts';
 
 export const TIMEZONE = 'America/Sao_Paulo';
 
@@ -255,12 +255,19 @@ export function decideReply(input: {
   sources: string[];
   calls: ToolCall[];
   state: TurnState;
+  /** Loja: o que só o cliente disse não serve de fonte de preço. Passe aqui as falas dele, fora de sources. */
+  retail?: { customerSaid: string[] };
 }): AutoDecision {
   const draft = input.draft.trim();
   const allSources = [...input.sources, ...input.calls.map((c) => c.output)];
-  const safety = checkSuggestion({ draft, incoming: input.incoming, sources: allSources });
+  const safety = checkSuggestion({
+    draft, incoming: input.incoming, sources: [...allSources, ...(input.retail?.customerSaid || [])], retail: !!input.retail,
+  });
   const flags: string[] = [...safety.flags];
-  const money = unsupportedMoney(draft, allSources);
+  // Na loja: todo valor precisa de alguma fonte, e o que só o cliente falou só vale como limite de gasto.
+  const money = input.retail
+    ? retailUnsupportedMoney(draft, allSources, input.retail.customerSaid)
+    : unsupportedMoney(draft, allSources);
   if (money.length) flags.push('unsupported_money');
   const did = !!(input.state.booked || input.state.cancelled);
   const has = (f: SafetyFlag) => safety.flags.includes(f);

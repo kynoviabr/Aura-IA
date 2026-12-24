@@ -33,12 +33,18 @@ export type Catalog = { services: CatalogService[]; packages?: { name: string; p
  * hours[].day: 0 = domingo ... 6 = sábado.
  */
 export type BusinessInfo = {
+  /** retail = loja (busca produtos, sem agenda). Sem valor = serviços com agenda. */
+  kind?: 'services' | 'retail';
+  /** false = a empresa não liberou a IA: a Aura não responde. */
+  active?: boolean;
   name?: string;
   address?: string | null;
   phone?: string | null;
   hours?: string | null | { day: number; opens: string; closes: string }[];
   closures?: { date: string; reason?: string | null }[];
-  payment?: string | null | { methods?: string[]; maxInstallments?: number | null; installmentsMinValue?: number | null; notes?: string | null };
+  /** Dias com horário diferente do normal. */
+  specialHours?: { date: string; reason?: string | null; opens: string; closes: string }[];
+  payment?: string | null | { methods?: string[]; maxInstallments?: number | null; installmentsMinValue?: number | null; minInstallment?: number | null; pixDiscountPct?: number | null; notes?: string | null };
   parking?: string | null | { type?: string; notes?: string | null };
   insurance?: { accepts?: boolean; plans?: string[]; notes?: string | null };
   evaluation?: { offered?: boolean; free?: boolean; durationMinutes?: number | null; price?: number | null };
@@ -46,8 +52,31 @@ export type BusinessInfo = {
   policies?: string | null;
   professionals?: { name: string; specialty?: string | null; services?: string[] }[];
   faq?: { question: string; answer: string }[];
+  /** Loja: retirada e entrega (null = não informado), troca, garantia, presente e jeito de atender. */
+  delivery?: { pickup?: boolean | null; delivers?: boolean | null; areas?: { region: string; price?: number | null; freeAbove?: number | null; time?: string | null }[] };
+  exchange?: { days?: number | null; text?: string | null };
+  warranty?: string | null;
+  gift?: string | null;
+  service?: { tone?: string | null; doNotAnswer?: string | null; callPerson?: string | null };
   notes?: string | null;
   setupIssues?: { code: string; text: string }[];
+};
+
+/** Busca de produtos da loja (POST /aura/products/search). Todos os filtros são opcionais. */
+export type ProductSearch = {
+  query?: string; type?: string; gender?: string; concentration?: string; family?: string; note?: string; occasion?: string;
+  climate?: string; intensity?: string; volume?: number; priceMin?: number; priceMax?: number; inStock?: boolean; limit?: number;
+};
+export type RetailProduct = {
+  name: string; brand?: string | null; type?: string | null; gender?: string | null; concentration?: string | null; description?: string | null;
+  /** stock: a loja nunca informa a quantidade. */
+  variants: { name?: string | null; volume?: number | null; unit?: string | null; price: number; stock: 'available' | 'low' | 'out' }[];
+  /** Só vem quando a loja conferiu. */
+  profile?: {
+    family?: string | null; topNotes?: string[]; heartNotes?: string[]; baseNotes?: string[];
+    occasions?: string[]; climates?: string[]; intensity?: string | null;
+  } | null;
+  similar?: { name: string; reason?: string | null }[];
 };
 
 /** Quem é o cliente no produto. Sem ref, o produto acha pelo telefone (ou cria um lead). */
@@ -106,6 +135,10 @@ export class ProductClient {
 
   catalog() { return this.call<Catalog>('GET', '/aura/catalog'); }
   businessInfo() { return this.call<BusinessInfo>('GET', '/aura/business-info'); }
+
+  searchProducts(q: ProductSearch) {
+    return this.call<{ active?: boolean; total: number; products: RetailProduct[] }>('POST', '/aura/products/search', q);
+  }
 
   /** period: morning | afternoon | evening; time: HH:MM (só aquele horário). */
   availability(q: { serviceId: string; from: string; to: string; professionalId?: string; period?: string; time?: string }) {

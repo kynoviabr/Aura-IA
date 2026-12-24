@@ -109,6 +109,35 @@ O caminho é o da URL pedida (ex.: `/functions/v1/aura-api/aura/catalog`). Respo
 
 Todos os campos são opcionais: a IA só usa o que vier e diz que vai confirmar com a equipe o que faltar.
 
+### Loja (varejo)
+
+A loja responde `"kind": "retail"` em `GET /aura/business-info`. A Aura troca então as ferramentas de agenda por `buscar_produtos` e usa as regras de loja.
+Com `"active": false` a Aura não responde. Loja não precisa de `/aura/catalog` nem dos endpoints de agenda (responda 404).
+
+Campos a mais em `business-info` (nulo = não informado: a IA confirma com a equipe):
+```json
+{ "kind": "retail", "active": true,
+  "specialHours": [{ "date": "2026-12-24", "reason": "Véspera de Natal", "opens": "09:00", "closes": "14:00" }],
+  "payment": { "methods": ["pix", "credito"], "maxInstallments": 3, "minInstallment": 50, "pixDiscountPct": 5 },
+  "delivery": { "pickup": true, "delivers": true, "areas": [{ "region": "Centro", "price": 15, "freeAbove": 300, "time": "1 dia" }] },
+  "exchange": { "days": 30, "text": "…" }, "warranty": "…", "gift": "…",
+  "service": { "tone": "…", "doNotAnswer": "…", "callPerson": "…" } }
+```
+
+`POST /aura/products/search` (filtros opcionais: `query`, `type`, `gender`, `concentration`, `family`, `note`, `occasion`, `climate`, `intensity`,
+`volume`, `priceMin`, `priceMax`, `inStock`, `limit`)
+```json
+{ "active": true, "total": 1, "products": [{ "name": "Khamrah", "brand": "Lattafa", "type": "perfume", "gender": "compartilhavel",
+  "concentration": "edp", "description": "…", "variants": [{ "name": null, "volume": 100, "unit": "ml", "price": 299.9, "stock": "available" }],
+  "profile": { "family": "gourmand", "topNotes": [], "heartNotes": [], "baseNotes": ["baunilha"], "occasions": ["noite"], "climates": ["frio"], "intensity": "intensa" },
+  "similar": [{ "name": "…", "reason": "…" }] }] }
+```
+- `stock`: `available`, `low` (últimas unidades) ou `out`. Nunca mande quantidade, custo ou lucro.
+- `profile`: só quando a loja conferiu; senão `null`.
+- Preço só vai ao cliente se veio da busca ou dos dados da loja. O que o cliente falou ("faz por R$ 100?") não vale como preço.
+- A IA não vende, não reserva e não recebe: passa para a equipe.
+- O copiloto ainda não busca produtos; só usa os dados da loja.
+
 ## Atendimento automático (Fases 3 e 4)
 
 Com a empresa em `mode: "auto"`, cada mensagem de cliente dispara uma resposta da IA (espera ~4s para juntar mensagens seguidas).

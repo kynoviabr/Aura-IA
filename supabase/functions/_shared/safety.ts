@@ -41,6 +41,22 @@ const MEDICAL_ADVICE = [
   /\b(?:voce (?:pode|nao pode) fazer|e seguro (?:fazer|para)|nao tem (?:risco|problema)) .{0,40}(?:gravid|gestan|amament|botox|preenchimento|laser)/,
 ];
 
+/**
+ * Loja: "100 ml" é o tamanho do frasco e "2 unidades" é quantidade. Só é orientação médica quando manda tomar ou usar uma dose.
+ * mg e UI continuam bloqueados: nenhum produto de loja usa essas medidas na conversa.
+ */
+const RETAIL_MEDICAL_ADVICE = [
+  MEDICAL_ADVICE[0],
+  /\b\d+\s*(?:mg|ui)\b/,
+  /\b(?:tom(?:e|ar)(?! nota)|beb(?:a|er)|inger(?:ir|e|a)|dose de|doses? diarias?)\b.{0,30}\b\d+\s*(?:ml|gotas|unidades)\b/,
+  MEDICAL_ADVICE[2],
+  /\b(?:voce (?:pode|nao pode) (?:fazer|usar)|(?:e|sao) segur[oa]s? (?:fazer|usar|para)|nao tem (?:risco|problema)|pode usar) .{0,40}(?:gravid|gestan|gestacao|amament|alergi|bebe)/,
+  /\b(?:hipoalergenic[oa]|nao (?:causa|da|provoca) (?:alergia|reacao|irritacao))\b/,
+];
+
+/** Loja: a IA não vende, não separa e não recebe. */
+const RETAIL_ACTION_CLAIM = /\b(?:(?:ja )?(?:separei|guardei|reservei)|(?:deixei|deixo|vou deixar|esta|ficou|fica) (?:ja )?(?:separad|reservad|guardad)[oa]|vou (?:separar|reservar|guardar)|(?:pedido|compra|venda) (?:feit[oa]|confirmad[oa]|registrad[oa]|fechad[oa]|realizad[oa])|pagamento (?:confirmado|aprovado|recebido))\b/;
+
 const ACTION_CLAIM = /\b(?:agendei|marquei|reservei|esta (?:agendad[oa]|marcad[oa]|confirmad[oa]|reservad[oa])|ja (?:agendei|marquei|cancelei|remarquei)|cancelei|remarquei|agendamento (?:feito|realizado|confirmado))\b/;
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i;
@@ -80,6 +96,8 @@ export type SafetyInput = {
   incoming: string;
   /** Tudo que a IA podia usar como fonte: dados da empresa e conversa anterior. */
   sources: string[];
+  /** Loja (varejo): usa as regras de loja para tamanho do frasco e venda. */
+  retail?: boolean;
 };
 
 export type SafetyResult = { flags: SafetyFlag[]; handoff: boolean; blocked: boolean };
@@ -89,8 +107,8 @@ export function checkSuggestion(input: SafetyInput): SafetyResult {
   const draft = normalize(input.draft);
 
   if (UUID.test(input.draft) || RAW_ERROR.test(input.draft)) flags.add('hidden_data');
-  if (MEDICAL_ADVICE.some((re) => re.test(draft))) flags.add('medical_advice');
-  if (ACTION_CLAIM.test(draft)) flags.add('action_claim');
+  if ((input.retail ? RETAIL_MEDICAL_ADVICE : MEDICAL_ADVICE).some((re) => re.test(draft))) flags.add('medical_advice');
+  if (ACTION_CLAIM.test(draft) || (input.retail && RETAIL_ACTION_CLAIM.test(draft))) flags.add('action_claim');
 
   const allowed = new Set(input.sources.flatMap(numbersIn).concat(numbersIn(input.incoming)));
   if (numbersIn(input.draft).some((n) => !allowed.has(n))) flags.add('unsupported_number');
@@ -112,4 +130,25 @@ export function unsupportedMoney(draft: string, sources: string[]): string[] {
     if (!allowed.has(n)) out.push(n);
   }
   return out;
+}
+
+const MONEY = /r\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?)|(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?)\s*reais\b/gi;
+const BUDGET = /\b(?:at[ée]|abaixo de|menos de|acima de|a partir de|entre|faixa de|or[çc]amento de|entre\s+(?:r\$\s*)?[\d.,]+(?:\s*reais)?\s+e)\s*$/i;
+const toNumber = (v: string) => String(Number(v.replace(/\./g, '').replace(',', '.')));
+
+/**
+ * Loja: valores em reais da mensagem sem fonte. Mais rígido que unsupportedMoney:
+ * - só valor em reais serve de fonte (o 100 de "100 ml" não justifica "R$ 100");
+ * - o que só o cliente falou ("faz por R$ 100?") vale apenas como limite de gasto ("até R$ 300"), nunca como preço.
+ */
+export function retailUnsupportedMoney(draft: string, sources: string[], customerSaid: string[]): string[] {
+  const allowed = new Set(sources.flatMap((s) => [...s.matchAll(MONEY)].map((m) => toNumber(m[1] || m[2]))));
+  const customer = new Set(customerSaid.flatMap(numbersIn));
+  const out = new Set<string>();
+  for (const m of draft.matchAll(MONEY)) {
+    const n = toNumber(m[1] || m[2]);
+    const budget = BUDGET.test(draft.slice(0, m.index)) && customer.has(n);
+    if (!allowed.has(n) && !budget) out.add(n);
+  }
+  return [...out];
 }

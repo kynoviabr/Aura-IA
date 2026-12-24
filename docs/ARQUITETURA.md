@@ -60,7 +60,8 @@ Todo produto implementa os mesmos endpoints. Requisições assinadas (HMAC) pela
 |---|---|---|
 | `POST /aura/contacts/resolve` | Dado telefone/nome: quem é (lead, cliente), cria lead se for novo | 1 |
 | `GET /aura/catalog` | Serviços, duração, preço (e se o preço pode ser dito) | 2 |
-| `GET /aura/business-info` | Endereço, horário de funcionamento, políticas, FAQ | 2 |
+| `GET /aura/business-info` | Endereço, horário de funcionamento, políticas, FAQ; `kind` diz se é loja ou serviços | 2 |
+| `POST /aura/products/search` | Só loja: busca de produtos com preço e situação do estoque | Varejo |
 | `GET /aura/availability` | Horários livres por serviço/profissional/período | 3 |
 | `POST /aura/bookings` | Marcar (com revalidação do horário e chave de idempotência) | 3 |
 | `PATCH /aura/bookings/{id}` | Confirmar, remarcar, cancelar | 3 |
